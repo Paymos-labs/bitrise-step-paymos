@@ -1,0 +1,17 @@
+# Binaries and build outputs
+/bitrise-step-paymos
+*.exe
+*.test
+*.out
+coverage.txt
+
+# Bitrise local secrets and scratch directories
+.bitrise.secrets.yml
+_tmp/
+.envstore.yml
+
+# OS and editor artifacts
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "*"
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Go ${{ matrix.go-version }} & Bitrise Step Validation
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        go-version:
+          - "1.22"
+          - "1.23"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Set up Go ${{ matrix.go-version }}
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ matrix.go-version }}
+          cache: false
+
+      - name: Verify zero external dependencies in go.mod
+        run: |
+          if grep -qE '^\s*require\b' go.mod; then
+            echo "ERROR: go.mod must have zero external dependencies"
+            exit 1
+          fi
+
+      - name: Verify gofmt formatting
+        run: |
+          UNFORMATTED=$(gofmt -l .)
+          if [ -n "$UNFORMATTED" ]; then
+            echo "Unformatted Go files:"
+            echo "$UNFORMATTED"
+            exit 1
+          fi
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run unit tests with race detector
+        run: go test -race -count=1 -v ./...
+
+      - name: Cross-compile for Bitrise Linux, macOS, and Windows targets
+        run: |
+          GOOS=linux GOARCH=amd64 go build -o /tmp/paymos-step-linux-amd64 .
+          GOOS=darwin GOARCH=arm64 go build -o /tmp/paymos-step-darwin-arm64 .
+          GOOS=windows GOARCH=amd64 go build -o /tmp/paymos-step-windows-amd64.exe .
+          rm -f /tmp/paymos-step-linux-amd64 /tmp/paymos-step-darwin-arm64 /tmp/paymos-step-windows-amd64.exe
+
+      - name: Validate step.yml schema and StepLib metadata
+        run: |
+          python3 - <<'PY'
+          import pathlib, yaml
+
+          step = yaml.safe_load(pathlib.Path("step.yml").read_text(encoding="utf-8"))
+          assert isinstance(step, dict), "step.yml root must be a mapping"
+          for req in ("title", "summary", "description", "website", "source_code_url", "support_url"):
+              assert isinstance(step.get(req), str) and step[req].strip(), f"missing required field: {req}"
+          assert len(step["summary"]) <= 100, f"summary too long ({len(step['summary'])} > 100)"
+          assert step.get("type_tags") == ["utility"], f"unexpected type_tags: {step.get('type_tags')}"
+          assert step["toolkit"]["go"]["package_name"] == "github.com/Paymos-labs/bitrise-step-paymos"
+
+          go_mod = pathlib.Path("go.mod").read_text(encoding="utf-8")
+          assert "module github.com/Paymos-labs/bitrise-step-paymos" in go_mod
+
+          sensitive_keys = set()
+          for section in ("inputs", "outputs"):
+              items = step.get(section)
+              assert isinstance(items, list) and len(items) > 0, f"{section} must be a non-empty list"
+              for item in items:
+                  opts = item.get("opts")
+                  assert isinstance(opts, dict), f"missing opts in {section}: {item}"
+                  assert isinstance(opts.get("title"), str) and opts["title"].strip(), f"missing title in {section}: {item}"
+                  keys = [k for k in item.keys() if k != "opts"]
+                  assert len(keys) == 1, f"expected exactly 1 env key in {section}: {item}"
+                  if opts.get("is_sensitive"):
+                      assert opts.get("is_expand") is True, f"sensitive input {keys[0]} must explicitly set is_expand: true"
+                      assert (item[keys[0]] or "") == "", f"sensitive input {keys[0]} must not have a hardcoded default"
+                      sensitive_keys.add(keys[0])
+
+          assert {"api_secret", "webhook_secret"} <= sensitive_keys, f"missing is_sensitive flags: {sensitive_keys}"
+
+          svg = pathlib.Path("assets/icon.svg").read_text(encoding="utf-8")
+          assert 'width="256"' in svg and 'height="256"' in svg, "assets/icon.svg must be square 256x256"
+          assert '<rect x="198.5" y="3" width="838" height="838" fill="#FFFDF9"/>' in svg, "assets/icon.svg must have opaque background rect"
+          print("STEP_YML_VALIDATION_PASS")
+          PY

@@ -1,0 +1,50 @@
+format_version: "11"
+default_step_lib_source: https://github.com/bitrise-io/bitrise-steplib.git
+
+workflows:
+  test:
+    steps:
+      - script:
+          title: Run Go vet and race unit tests
+          inputs:
+            - content: |-
+                #!/usr/bin/env bash
+                set -euo pipefail
+                go vet ./...
+                go test -race -count=1 -v ./...
+      - path::./:
+          title: Run Paymos check-time Step smoke test
+          inputs:
+            - mode: "check-time"
+            - max_clock_skew_seconds: "120"
+            - timeout_seconds: "15"
+
+  audit-this-step:
+    steps:
+      - script:
+          title: Audit step.yml with stepman
+          inputs:
+            - content: |-
+                #!/usr/bin/env bash
+                set -euo pipefail
+                stepman audit --step-yml ./step.yml
+
+  share-this-step:
+    envs:
+      - MY_STEPLIB_REPO_FORK_GIT_URL: ""
+      - STEP_ID_IN_STEPLIB: "paymos"
+      - STEP_GIT_VERION_TAG_TO_SHARE: "1.0.0"
+      - STEP_GIT_CLONE_URL: "https://github.com/Paymos-labs/bitrise-step-paymos.git"
+    description: |-
+      Audit and prepare a Pull Request to submit this Step to the official Bitrise StepLib.
+    before_run:
+      - audit-this-step
+    steps:
+      - script:
+          inputs:
+            - content: |-
+                #!/usr/bin/env bash
+                set -euo pipefail
+                bitrise share start -c "${MY_STEPLIB_REPO_FORK_GIT_URL}"
+                bitrise share create --stepid "${STEP_ID_IN_STEPLIB}" --tag "${STEP_GIT_VERION_TAG_TO_SHARE}" --git "${STEP_GIT_CLONE_URL}"
+                bitrise share finish
